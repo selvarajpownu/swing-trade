@@ -1,7 +1,12 @@
-# Local / single-server stack: Rust API + Next.js web.
+# Single-server stack: Rust API + Next.js web.
 #   cp .env.example .env   (set API_TOKEN)
-#   docker compose up --build
-# Web: http://localhost:3000   API: http://localhost:8080/health
+#   docker compose up -d --build
+# Web: http://localhost:3000 (this machine only).
+#
+# Nothing is published to the network: the site has no login, so other devices
+# reach it through Tailscale (`tailscale serve --bg 3000`, see docs/deployment.md),
+# never through an open port. The API is not published at all; only the web
+# container talks to it.
 
 name: swing-trade
 
@@ -15,12 +20,14 @@ services:
       # Fixed inside the container regardless of what .env says.
       BIND_ADDR: 0.0.0.0:8080
       INDMONEY_TOKEN_FILE: /app/.data/indmoney-token.json
-    ports:
-      - "8080:8080"
+      NSE_EOD_DIR: /app/.data/nse
+      CANDLE_STORE_DIR: /app/.data/candles
+      LOG_FORMAT: json
     volumes:
-      # INDmoney OAuth token survives restarts here. On Linux hosts the folder
-      # must be writable by uid 10001: mkdir -p .data && sudo chown 10001 .data
-      - ./.data:/app/.data
+      # INDmoney token, NSE files, the universe file and caches survive restarts
+      # here. On Linux hosts the folder must be writable by uid 10001:
+      #   mkdir -p .data && sudo chown -R 10001 .data
+      - ${DATA_DIR:-./.data}:/app/.data
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
       interval: 30s
@@ -43,7 +50,8 @@ services:
       API_URL: http://api:8080
       API_TOKEN: ${API_TOKEN:?Set API_TOKEN in .env}
     ports:
-      - "3000:3000"
+      # Loopback only: reachable from this machine and through `tailscale serve`.
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy
