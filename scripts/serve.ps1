@@ -10,12 +10,15 @@
     open http://<this-pc>:3000. Use Tailscale (or your home Wi-Fi) for that,
     never port forwarding: the site has no login.
   - Builds once, then reuses the builds; pass -Rebuild after pulling changes.
+  - If the app is already running it says so and exits; -Restart stops the
+    running copy first (-Rebuild implies it).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1
+  powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Restart
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Rebuild
 #>
-param([switch]$Rebuild)
+param([switch]$Rebuild, [switch]$Restart)
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -46,10 +49,29 @@ $env:BIND_ADDR = '127.0.0.1:8080'
 $env:API_URL = 'http://127.0.0.1:8080'
 $env:NEXT_TELEMETRY_DISABLED = '1'
 
-foreach ($port in 3000, 8080) {
-    if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) {
-        throw "Port $port is already in use. Stop the other swing-trade windows first (dev.ps1 or an earlier serve.ps1)."
+function Get-Listeners {
+    @(Get-NetTCPConnection -State Listen -LocalPort 3000, 8080 -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty OwningProcess -Unique)
+}
+
+$running = Get-Listeners
+if ($running.Count -gt 0) {
+    if (-not ($Restart -or $Rebuild)) {
+        Write-Host 'swing-trade is already running: open http://localhost:3000'
+        Write-Host 'To restart it: powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Restart'
+        exit 0
     }
+    # Only stop our own processes: the API binary, and Node serving the web app.
+    foreach ($id in $running) {
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($p -and @('swing-api', 'node') -contains $p.ProcessName) {
+            Write-Host "Stopping $($p.ProcessName) (pid $id)..."
+            Stop-Process -Id $id -Force
+        } elseif ($p) {
+            throw "Port 3000 or 8080 is used by another program ($($p.ProcessName), pid $id). Close it and try again."
+        }
+    }
+    for ($i = 0; $i -lt 20 -and (Get-Listeners).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
 }
 
 if ($Rebuild -or -not (Test-Path $ApiExe)) {
