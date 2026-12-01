@@ -15,8 +15,13 @@ own devices. Nothing is public, so the missing login does not matter; NSE and Ya
 connection.
 
 1. Start the app in production mode: `powershell -ExecutionPolicy Bypass -File scripts\serve.ps1`
-   (add `-Rebuild` after pulling new code). The web app listens on port 3000 on every interface; the API stays on
-   `127.0.0.1:8080`, reachable only by the web app on the same PC.
+   (add `-Rebuild` after pulling new code, `-Restart` to restart, `-Stop` to stop). The web app listens on port 3000
+   on every interface; the API stays on `127.0.0.1:8080`, reachable only by the web app on the same PC.
+   - **Autostart (on since 1 Dec 2026):** `scripts\autostart.ps1 -Enable` puts a shortcut in your Windows Startup
+     folder that runs `serve.ps1 -Background` at every login: no windows, logs in `.data\logs\`. `-Disable` removes
+     it; no admin rights or system settings involved. The app runs while you are logged in and the PC is awake.
+   - Next.js prints `"next start" does not work with "output: standalone"` to `web.err.log`; the site works anyway.
+     The standalone output is for the Docker image.
 2. Install Tailscale on the PC and the phone and sign in to the same account on both.
 3. On the phone open `http://<pc-name>:3000` (the script prints the exact address once Tailscale is installed).
 

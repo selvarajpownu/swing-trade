@@ -11,14 +11,18 @@
     never port forwarding: the site has no login.
   - Builds once, then reuses the builds; pass -Rebuild after pulling changes.
   - If the app is already running it says so and exits; -Restart stops the
-    running copy first (-Rebuild implies it).
+    running copy first (-Rebuild implies it). -Stop just stops it.
+  - -Background runs both without windows, logging to .data\logs (this is
+    what the login autostart uses; see scripts\autostart.ps1).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Restart
   powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Rebuild
+  powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Background
+  powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Stop
 #>
-param([switch]$Rebuild, [switch]$Restart)
+param([switch]$Rebuild, [switch]$Restart, [switch]$Background, [switch]$Stop)
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -54,15 +58,9 @@ function Get-Listeners {
         Select-Object -ExpandProperty OwningProcess -Unique)
 }
 
-$running = Get-Listeners
-if ($running.Count -gt 0) {
-    if (-not ($Restart -or $Rebuild)) {
-        Write-Host 'swing-trade is already running: open http://localhost:3000'
-        Write-Host 'To restart it: powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Restart'
-        exit 0
-    }
+function Stop-App {
     # Only stop our own processes: the API binary, and Node serving the web app.
-    foreach ($id in $running) {
+    foreach ($id in Get-Listeners) {
         $p = Get-Process -Id $id -ErrorAction SilentlyContinue
         if ($p -and @('swing-api', 'node') -contains $p.ProcessName) {
             Write-Host "Stopping $($p.ProcessName) (pid $id)..."
@@ -72,6 +70,20 @@ if ($running.Count -gt 0) {
         }
     }
     for ($i = 0; $i -lt 20 -and (Get-Listeners).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
+}
+
+if ($Stop) {
+    if ((Get-Listeners).Count -eq 0) { Write-Host 'swing-trade is not running.' } else { Stop-App; Write-Host 'swing-trade stopped.' }
+    exit 0
+}
+
+if ((Get-Listeners).Count -gt 0) {
+    if (-not ($Restart -or $Rebuild)) {
+        Write-Host 'swing-trade is already running: open http://localhost:3000'
+        Write-Host 'To restart it: powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Restart'
+        exit 0
+    }
+    Stop-App
 }
 
 if ($Rebuild -or -not (Test-Path $ApiExe)) {
@@ -88,14 +100,26 @@ if ($Rebuild -or -not (Test-Path $WebBuild)) {
     } finally { Pop-Location }
 }
 
-$Shell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
-# The API runs from services\api so its relative .data paths resolve as in development.
-Start-Process $Shell -WorkingDirectory $ApiDir -ArgumentList @(
-    '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle = 'swing-trade API'; & '$ApiExe' serve"
-)
-Start-Process $Shell -WorkingDirectory $WebDir -ArgumentList @(
-    '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle = 'swing-trade web'; npx next start -H 0.0.0.0 -p 3000"
-)
+$NextBin = Join-Path $WebDir 'node_modules\next\dist\bin\next'
+if ($Background) {
+    # No windows: both run hidden, output goes to log files (overwritten each start).
+    $LogDir = Join-Path $Root '.data\logs'
+    New-Item -ItemType Directory -Force $LogDir | Out-Null
+    # The API runs from services\api so its relative .data paths resolve as in development.
+    Start-Process $ApiExe -ArgumentList 'serve' -WorkingDirectory $ApiDir -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LogDir 'api.log') -RedirectStandardError (Join-Path $LogDir 'api.err.log')
+    Start-Process 'node' -ArgumentList "`"$NextBin`"", 'start', '-H', '0.0.0.0', '-p', '3000' `
+        -WorkingDirectory $WebDir -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $LogDir 'web.log') -RedirectStandardError (Join-Path $LogDir 'web.err.log')
+} else {
+    $Shell = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+    Start-Process $Shell -WorkingDirectory $ApiDir -ArgumentList @(
+        '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle = 'swing-trade API'; & '$ApiExe' serve"
+    )
+    Start-Process $Shell -WorkingDirectory $WebDir -ArgumentList @(
+        '-NoExit', '-Command', "`$Host.UI.RawUI.WindowTitle = 'swing-trade web'; node '$NextBin' start -H 0.0.0.0 -p 3000"
+    )
+}
 
 Write-Host ''
 Write-Host 'On this PC:      http://localhost:3000'
@@ -106,4 +130,9 @@ if ($ts) {
 } else {
     Write-Host ("On your phone:   install Tailscale, then http://{0}:3000" -f $env:COMPUTERNAME.ToLower())
 }
-Write-Host 'Close the two windows (or press Ctrl+C in each) to stop.'
+if ($Background) {
+    Write-Host "Running in the background. Logs: $LogDir"
+    Write-Host 'To stop it: powershell -ExecutionPolicy Bypass -File scripts\serve.ps1 -Stop'
+} else {
+    Write-Host 'Close the two windows (or press Ctrl+C in each) to stop.'
+}
