@@ -19,3 +19,4 @@
 # Generated lockfiles: hide from diffs by default
 package-lock.json linguist-generated=true -diff
 Cargo.lock linguist-generated=true -diff
+*.sh text eol=lf
